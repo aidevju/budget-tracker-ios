@@ -82,6 +82,7 @@ Apple Developer account, and no Mac required.
   - **Settings**: theme (light / dark / system), a currency symbol
     picker (defaults to no symbol), an optional monthly expense
     target, the credit-card bill suggestion window (days), an
+    **Export All Data (CSV)** action (see below), an
     **Import CSV** action (see below), an **Import Templates** action
     (the counterpart to the Templates screen's "Export CSV" — same
     preview-before-commit flow, but for the dateless template shape:
@@ -127,6 +128,13 @@ Apple Developer account, and no Mac required.
   directly in Excel, Numbers, or Google Sheets. No `.xlsx` export,
   since a real Excel binary format needs an external library, which
   would break the no-dependencies/fully-offline setup.
+- **Export All Data (CSV)** (Settings → Data) downloads everything in one
+  file, `ledger_all-data_YYYY-MM-DD.csv`: all transactions, templates,
+  recurring schedules, category/payment-method lists and settings, each
+  in its own titled section. Import CSV and Import Templates read only
+  their own section of this file. Recurring schedules, settings and
+  unused list values are exported but have no importer, and re-imported
+  transactions lose their link to a recurring schedule.
 - Import (Settings) bulk-loads transactions from a CSV file — the
   other half of Export, for restoring/backing up data or bringing in
   historical records from elsewhere. Columns are matched by name

@@ -4,7 +4,7 @@
   // Minor number must match the number in service-worker.js's CACHE_NAME
   // (e.g. "ledger-cache-v21" -> "1.21") — bump both together whenever
   // CACHE_NAME is bumped.
-  const APP_VERSION = "1.25";
+  const APP_VERSION = "1.26";
 
   const STORAGE_KEY = "ledger_transactions_v1";
   const SETTINGS_KEY = "ledger_settings_v1";
@@ -621,6 +621,99 @@
     return bill ? `${bill.date} — ${bill.note}` : "";
   }
 
+  function downloadCSV(lines, filename) {
+    // Leading BOM so Excel reads the UTF-8 currency symbols correctly.
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  const TRANSACTION_CSV_HEADER = ["Date", "Type", "Category", "Subcategory", "Payment Method", "Account", "Note", "Reconciled With", "Amount"];
+
+  function transactionCsvFields(t) {
+    return [
+      t.date,
+      t.type === "income" ? "Income" : "Expense",
+      t.category,
+      t.subcategory || "",
+      t.paymentMethod || "Cash",
+      t.account || "",
+      t.note || "",
+      reconciledWithLabel(t),
+      t.amount.toFixed(2)
+    ];
+  }
+
+  function compareTransactions(a, b) {
+    return a.date.localeCompare(b.date) || a.id.localeCompare(b.id);
+  }
+
+  const TEMPLATE_CSV_HEADER = ["Type", "Category", "Subcategory", "Payment Method", "Account", "Note", "Amount"];
+
+  function templateCsvFields(t) {
+    return [
+      t.type === "income" ? "Income" : "Expense",
+      t.category,
+      t.subcategory || "",
+      t.paymentMethod || "Cash",
+      t.account || "",
+      t.note || "",
+      t.amount != null ? t.amount.toFixed(2) : ""
+    ];
+  }
+
+  // The "all data" file is several sections, each a one-cell title row
+  // followed by its own header and rows. The importers use these titles to
+  // read only their own section (see importSectionRows).
+  const ALL_DATA_TITLE = "Ledger — All data";
+  const ALL_DATA_SECTIONS = ["Transactions", "Templates", "Recurring", "Lists", "Settings"];
+
+  function exportAllCSV() {
+    const [transactionsTitle, templatesTitle, recurringTitle, listsTitle, settingsTitle] = ALL_DATA_SECTIONS;
+    const lines = [csvRow([ALL_DATA_TITLE]), ""];
+    const addSection = (title, header, rows) => {
+      lines.push(csvRow([title]), csvRow(header), ...rows.map(csvRow), "");
+    };
+
+    addSection(transactionsTitle,
+      [...TRANSACTION_CSV_HEADER, "Recurring ID", "Recurring Due Date"],
+      [...transactions].sort(compareTransactions)
+        .map(t => [...transactionCsvFields(t), t.recurringId || "", t.recurringDueDate || ""]));
+
+    addSection(templatesTitle, TEMPLATE_CSV_HEADER, templates.map(templateCsvFields));
+
+    addSection(recurringTitle,
+      ["ID", ...TEMPLATE_CSV_HEADER, "Frequency", "Day", "Second Day", "Month", "Start Date", "End Date", "Active"],
+      recurring.map(r => [
+        r.id, ...templateCsvFields(r), r.frequency, r.anchorDay, r.anchorDay2 ?? "", r.anchorMonth ?? "",
+        r.startDate, r.endDate || "", r.active ? "Yes" : "No"
+      ]));
+
+    addSection(listsTitle, ["List", "Value"], [
+      ...lists.expenseCategories.map(v => ["Expense category", v]),
+      ...lists.incomeCategories.map(v => ["Income category", v]),
+      ...lists.paymentMethods.map(v => ["Payment method", v])
+    ]);
+
+    addSection(settingsTitle, ["Setting", "Value"], [
+      ["Theme", settings.theme],
+      ["Currency", settings.currency],
+      ["Monthly expense target", settings.monthlyTarget ?? ""],
+      ["Credit card bill suggestion window (days)", settings.ccSuggestWindowDays]
+    ]);
+
+    const now = new Date();
+    const stamp = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, "0")).join("-");
+    downloadCSV(lines, `ledger_all-data_${stamp}.csv`);
+    showToast("All data exported");
+  }
+
   function exportMonthCSV() {
     const monthTx = getMonthTransactions();
     const income = monthTx.filter(t => t.type === "income").reduce((s, t) => s + t.amount, 0);
@@ -644,35 +737,10 @@
     }
 
     lines.push(csvRow(["Transactions"]));
-    lines.push(csvRow(["Date", "Type", "Category", "Subcategory", "Payment Method", "Account", "Note", "Reconciled With", "Amount"]));
-    [...monthTx]
-      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
-      .forEach(t => {
-        lines.push(csvRow([
-          t.date,
-          t.type === "income" ? "Income" : "Expense",
-          t.category,
-          t.subcategory || "",
-          t.paymentMethod || "Cash",
-          t.account || "",
-          t.note || "",
-          reconciledWithLabel(t),
-          t.amount.toFixed(2)
-        ]));
-      });
+    lines.push(csvRow(TRANSACTION_CSV_HEADER));
+    [...monthTx].sort(compareTransactions).forEach(t => lines.push(csvRow(transactionCsvFields(t))));
 
-    // Leading BOM so Excel reads the UTF-8 currency symbols correctly.
-    const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const filename = `ledger_${viewYear}-${String(viewMonth + 1).padStart(2, "0")}.csv`;
-
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadCSV(lines, `ledger_${viewYear}-${String(viewMonth + 1).padStart(2, "0")}.csv`);
     showToast("CSV exported");
   }
 
@@ -1002,6 +1070,7 @@
     showScreen("month");
   });
   exportBtn.addEventListener("click", exportMonthCSV);
+  document.getElementById("exportAllBtn").addEventListener("click", exportAllCSV);
 
   function renderList(monthTx) {
     const listEl = document.getElementById("txList");
@@ -1094,30 +1163,9 @@
   }
 
   function exportTemplatesCSV() {
-    const lines = [csvRow(["Type", "Category", "Subcategory", "Payment Method", "Account", "Note", "Amount"])];
-    templates.forEach(t => {
-      lines.push(csvRow([
-        t.type === "income" ? "Income" : "Expense",
-        t.category,
-        t.subcategory || "",
-        t.paymentMethod || "Cash",
-        t.account || "",
-        t.note || "",
-        t.amount != null ? t.amount.toFixed(2) : ""
-      ]));
-    });
+    const lines = [csvRow(TEMPLATE_CSV_HEADER), ...templates.map(t => csvRow(templateCsvFields(t)))];
 
-    // Leading BOM so Excel reads the UTF-8 currency symbols correctly.
-    const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "ledger_templates.csv";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadCSV(lines, "ledger_templates.csv");
     showToast("Templates exported");
   }
 
@@ -2194,6 +2242,19 @@
     return rows;
   }
 
+  // Non-blank rows of the file; for an "all data" export, only those of the
+  // named section, so one importer never reads another section's rows.
+  function importSectionRows(text, section) {
+    const rows = parseCSV(text).filter(r => r.some(c => c.trim() !== ""));
+    // Spreadsheet apps pad short rows with empty cells when re-saving.
+    const titleOf = r => (r.slice(1).every(c => c.trim() === "") ? r[0].trim() : "");
+    if (rows.length === 0 || titleOf(rows[0]) !== ALL_DATA_TITLE) return rows;
+    const start = rows.findIndex(r => titleOf(r) === section);
+    if (start === -1) return [];
+    const length = rows.slice(start + 1).findIndex(r => ALL_DATA_SECTIONS.includes(titleOf(r)));
+    return rows.slice(start + 1, length === -1 ? rows.length : start + 1 + length);
+  }
+
   function buildImportHeaderIndex(headerRow, columnMap = IMPORT_COLUMN_MAP) {
     const index = {};
     headerRow.forEach((h, i) => {
@@ -2290,7 +2351,7 @@
   }
 
   function buildImportPreview(text) {
-    const rows = parseCSV(text).filter(r => r.some(c => c.trim() !== ""));
+    const rows = importSectionRows(text, "Transactions");
     if (rows.length === 0) return { headerError: "The file appears to be empty." };
 
     // Scan for the header row rather than assuming row 0, so the app's own
@@ -2530,7 +2591,7 @@
   }
 
   function buildTemplateImportPreview(text) {
-    const rows = parseCSV(text).filter(r => r.some(c => c.trim() !== ""));
+    const rows = importSectionRows(text, "Templates");
     if (rows.length === 0) return { headerError: "The file appears to be empty." };
 
     let headerRowIdx = -1, headerIndex = null;
